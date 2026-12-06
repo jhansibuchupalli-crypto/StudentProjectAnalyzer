@@ -29,10 +29,12 @@ function App() {
   }, []);
   const [role, setRole] = useState("Student");
   const [showDashboard, setShowDashboard] = useState(false);
-  const [loggedInAdmin, setLoggedInAdmin] = useState(false);
-  const [loggedInStudent, setLoggedInStudent] = useState(null);
-  const [loggedInFaculty, setLoggedInFaculty] = useState(null);
-  const [showSubmitForm, setShowSubmitForm] = useState(false);
+ 
+const [loggedInAdmin, setLoggedInAdmin] = useState(false);
+const [loggedInStudent, setLoggedInStudent] = useState(null);
+const [loggedInFaculty, setLoggedInFaculty] = useState(null);
+const [facultyToken, setFacultyToken] = useState(null);
+const [showSubmitForm, setShowSubmitForm] = useState(false);
 
   // LOGIN STATES
   const [registerNumber, setRegisterNumber] = useState("");
@@ -123,10 +125,18 @@ function App() {
         setLoggedInStudent(data.student);
         setShowDashboard(true);
         setRegisterNumber("");
-      } else if (role === "Faculty") {
-        setLoggedInFaculty(data.faculty);
-        setFacultyId("");
-      } else {
+        
+} else if (role === "Faculty") {
+  if (!data.token || !data.faculty) {
+    alert("Faculty authentication details are missing");
+    return;
+  }
+
+  setFacultyToken(data.token);
+  setLoggedInFaculty(data.faculty);
+  setFacultyId("");
+} else {
+
         if (!data.success) {
           alert(data.message || "Invalid admin credentials");
           return;
@@ -433,16 +443,22 @@ const handleVerifyOtp = async () => {
     );
   }
 
+ 
   // FACULTY DASHBOARD
   if (loggedInFaculty) {
     return (
-    <FacultyDashboard
-  faculty={loggedInFaculty}
-  socket={socket}
-  onLogout={() => setLoggedInFaculty(null)}
-/>
+      <FacultyDashboard
+        faculty={loggedInFaculty}
+        facultyToken={facultyToken}
+        socket={socket}
+        onLogout={() => {
+          setLoggedInFaculty(null);
+          setFacultyToken(null);
+        }}
+      />
     );
   }
+
 
   // PROJECT SUBMISSION FORM
   if (showSubmitForm && loggedInStudent) {

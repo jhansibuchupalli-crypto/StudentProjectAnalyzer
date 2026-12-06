@@ -4,6 +4,7 @@ import "./FacultyDashboard.css";
 import "./SimilarityAnalysis.css";
 
 const API = "http://localhost:5000/api/projects";
+const FACULTY_API = "http://localhost:5000/api/faculty/projects";
 const SIMILARITY_API = "http://localhost:5000/api/similarity-analysis";
 
 const projectDetailFields = [
@@ -51,7 +52,33 @@ const formatScore = (score) => {
   return Number.isFinite(number) ? number : 0;
 };
 
-export default function FacultyDashboard({ faculty, onLogout, socket }) {
+const normalizeDepartment = (value) => {
+  const department = String(value || "").trim().toUpperCase();
+
+  const departmentMap = {
+    CS: "CSE",
+    CSE: "CSE",
+    AI: "AI",
+    ID: "AIDS",
+    DS: "AIDS",
+    AIDS: "AIDS",
+    IB: "IBM",
+    IBM: "IBM",
+    EC: "ECE",
+    ECE: "ECE",
+    ML: "AIML",
+    AIML: "AIML",
+  };
+
+  return departmentMap[department] || department;
+};
+
+export default function FacultyDashboard({
+  faculty,
+  facultyToken,
+  onLogout,
+  socket,
+}) {
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -72,35 +99,87 @@ export default function FacultyDashboard({ faculty, onLogout, socket }) {
   const facultyName =
     faculty?.name || faculty?.facultyId || "Faculty";
 
+  const facultyDepartment = normalizeDepartment(
+    faculty?.department
+  );
+
   useEffect(() => {
-    loadProjects();
-  }, []);
+    let cancelled = false;
 
-  const loadProjects = async () => {
-    try {
-      const response = await fetch(API);
+    const fetchProjects = async () => {
+      setLoading(true);
 
-      if (!response.ok) {
-        throw new Error("Failed to load projects.");
+      try {
+        if (!facultyToken) {
+          throw new Error(
+            "Faculty authentication token is missing. Please login again."
+          );
+        }
+
+        const response = await fetch(FACULTY_API, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${facultyToken}`,
+          },
+        });
+
+        const data = await response.json();
+
+        if (!response.ok || data.success === false) {
+          throw new Error(
+            data.message || "Failed to load faculty projects."
+          );
+        }
+
+        const fetchedProjects = Array.isArray(data)
+          ? data
+          : Array.isArray(data.projects)
+          ? data.projects
+          : [];
+
+        if (!cancelled) {
+          setProjects(fetchedProjects);
+          setError("");
+        }
+      } catch (err) {
+        console.error("Faculty projects error:", err);
+
+        if (!cancelled) {
+          setError(err.message || "Failed to load projects.");
+          setProjects([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
+    };
 
-      const data = await response.json();
+    fetchProjects();
 
-      setProjects(Array.isArray(data) ? data : []);
-      setError("");
-    } catch (err) {
-      setError("Projects load avvaledu. Backend check cheyyi.");
-    } finally {
-      setLoading(false);
-    }
-  };
-    useEffect(() => {
-    if (!socket) return;
+    return () => {
+      cancelled = true;
+    };
+  }, [facultyToken]);
+
+  useEffect(() => {
+    if (!socket || !facultyToken) return;
 
     const handleNewProject = (data) => {
       const newProject = data?.project;
 
       if (!newProject?._id) return;
+
+      const projectDepartment = normalizeDepartment(
+        newProject.department
+      );
+
+      if (
+        !facultyDepartment ||
+        projectDepartment !== facultyDepartment
+      ) {
+        return;
+      }
 
       setProjects((previousProjects) => {
         const alreadyExists = previousProjects.some(
@@ -117,8 +196,6 @@ export default function FacultyDashboard({ faculty, onLogout, socket }) {
 
         return [newProject, ...previousProjects];
       });
-
-      console.log("New project received:", newProject.title);
     };
 
     socket.on("newProjectSubmitted", handleNewProject);
@@ -126,9 +203,11 @@ export default function FacultyDashboard({ faculty, onLogout, socket }) {
     return () => {
       socket.off("newProjectSubmitted", handleNewProject);
     };
-  }, [socket]);
-const statusOf = (project) =>
-  project?.status || "Pending";
+  }, [socket, facultyDepartment, facultyToken]);
+
+  const statusOf = (project) =>
+    project?.status || "Pending";
+
   const pending = projects.filter(
     (project) => statusOf(project) === "Pending"
   ).length;
@@ -166,9 +245,7 @@ const statusOf = (project) =>
     setStatusError("");
   };
 
-  // ==========================================
-  // PROJECT ANALYSIS API
-  // ==========================================
+  // PROJECT ANALYSIS
 
   const runSimilarityAnalysis = async (project) => {
     setSelectedProject(project);
@@ -184,6 +261,7 @@ const statusOf = (project) =>
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          Authorization: `Bearer ${facultyToken}`,
         },
         body: JSON.stringify({
           projectId: project._id,
@@ -214,12 +292,17 @@ const statusOf = (project) =>
     }
   };
 
-  // ==========================================
   // APPROVE / REJECT PROJECT
-  // ==========================================
 
   const updateProjectStatus = async (status) => {
     if (!selectedProject?._id || statusUpdating) return;
+
+    if (!facultyToken) {
+      setStatusError(
+        "Faculty session expired. Please login again."
+      );
+      return;
+    }
 
     const confirmed = window.confirm(
       "Are you sure you want to " +
@@ -240,6 +323,7 @@ const statusOf = (project) =>
           method: "PATCH",
           headers: {
             "Content-Type": "application/json",
+            Authorization: `Bearer ${facultyToken}`,
           },
           body: JSON.stringify({ status }),
         }
@@ -256,7 +340,9 @@ const statusOf = (project) =>
       const updatedProject = data.project;
 
       if (!updatedProject) {
-        throw new Error("Updated project data was not returned.");
+        throw new Error(
+          "Updated project data was not returned."
+        );
       }
 
       setProjects((previous) =>
@@ -283,12 +369,11 @@ const statusOf = (project) =>
     }
   };
 
-  // ==========================================
   // PROJECT ANALYSIS REPORT
-  // ==========================================
 
   if (selectedProject) {
     const novelty = similarityReport?.noveltyAnalysis;
+
     const differentiation =
       similarityReport?.differentiationAnalysis;
 
@@ -301,8 +386,6 @@ const statusOf = (project) =>
       <div className="faculty-similarity-page">
         {selectedMatch ? (
           <>
-            {/* MATCHING PROJECT DETAILS */}
-
             <div className="similarity-page-header">
               <h1>Matching Project Details</h1>
 
@@ -369,8 +452,6 @@ const statusOf = (project) =>
           </>
         ) : (
           <>
-            {/* REPORT HEADER */}
-
             <div className="similarity-page-header">
               <h1>Project Analysis Report</h1>
 
@@ -411,200 +492,204 @@ const statusOf = (project) =>
               </p>
             )}
 
-            {/* ======================================
-                SIMILARITY ANALYSIS
-            ====================================== */}
+            {similarityReport && (
+              <div className="similarity-report-layout">
+                <h2 className="similarity-project-heading">
+                  {similarityReport.analyzedProject?.title ||
+                    selectedProject.title ||
+                    "Selected Project"}
+                </h2>
 
-          
+                <div className="similarity-three-columns">
+                  {/* OVERALL SIMILARITY */}
 
-{similarityReport && (
-  <div className="similarity-report-layout">
-    <h2 className="similarity-project-heading">
-      {similarityReport.analyzedProject?.title ||
-        selectedProject.title ||
-        "Selected Project"}
-    </h2>
+                  <section className="similarity-overall-section">
+                    <h3>Overall Similarity</h3>
 
-    <div className="similarity-three-columns">
-      {/* COLUMN 1: OVERALL SIMILARITY */}
-      <section className="similarity-overall-section">
-        <h3>Overall Similarity</h3>
+                    <div className="similarity-circle-area">
+                      <div
+                        className="similarity-circle"
+                        style={{
+                          "--score": `${Math.min(
+                            100,
+                            Math.max(
+                              0,
+                              formatScore(
+                                similarityReport.overallSimilarity
+                              )
+                            )
+                          )}%`,
+                        }}
+                      >
+                        <div className="similarity-circle-inner">
+                          <strong>
+                            {similarityReport.overallSimilarity ?? 0}%
+                          </strong>
+                          <span>Similarity Score</span>
+                        </div>
+                      </div>
+                    </div>
+                  </section>
 
-        <div className="similarity-circle-area">
-          <div
-            className="similarity-circle"
-            style={{
-              "--score": `${Math.min(
-                100,
-                Math.max(
-                  0,
-                  formatScore(similarityReport.overallSimilarity)
-                )
-              )}%`,
-            }}
-          >
-            <div className="similarity-circle-inner">
-              <strong>
-                {similarityReport.overallSimilarity ?? 0}%
-              </strong>
-              <span>Similarity Score</span>
-            </div>
-          </div>
-        </div>
-      </section>
+                  {/* CATEGORY-WISE SIMILARITY */}
 
-      {/* COLUMN 2: CATEGORY-WISE SIMILARITY */}
-      <section className="similarity-category-section">
-        <h3>Category-wise Similarity</h3>
+                  <section className="similarity-category-section">
+                    <h3>Category-wise Similarity</h3>
 
-        {Object.entries(
-          similarityReport.fieldScores || {}
-        ).map(([field, score]) => (
-          <div className="similarity-field" key={field}>
-            <div className="similarity-field-header">
-              <span>
-                {field.replace(/([A-Z])/g, " $1")}
-              </span>
-              <strong>{score}%</strong>
-            </div>
+                    {Object.entries(
+                      similarityReport.fieldScores || {}
+                    ).map(([field, score]) => (
+                      <div
+                        className="similarity-field"
+                        key={field}
+                      >
+                        <div className="similarity-field-header">
+                          <span>
+                            {field.replace(/([A-Z])/g, " $1")}
+                          </span>
+                          <strong>{score}%</strong>
+                        </div>
 
-            <div className="similarity-track">
-              <div
-                className="similarity-fill"
-                style={{
-                  width: `${Math.min(
-                    100,
-                    Math.max(0, formatScore(score))
-                  )}%`,
-                }}
-              />
-            </div>
-          </div>
-        ))}
-      </section>
+                        <div className="similarity-track">
+                          <div
+                            className="similarity-fill"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.max(0, formatScore(score))
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </section>
 
-      {/* COLUMN 3: TOP 5 SIMILAR PROJECTS */}
-      <section className="similarity-matches-card">
-        <h3>Top 5 Similar Projects</h3>
+                  {/* TOP 5 SIMILAR PROJECTS */}
 
-        {similarityReport.matchingProjects?.length > 0 ? (
-          similarityReport.matchingProjects
-            .slice(0, 5)
-            .map((match, index) => (
-              <article
-                className="similarity-match-row"
-                key={
-                  match.projectId ||
-                  match.projectTitle ||
-                  index
-                }
-              >
-                <div className="similarity-match-main">
-                  <span className="similarity-match-number">
-                    {index + 1}
-                  </span>
+                  <section className="similarity-matches-card">
+                    <h3>Top 5 Similar Projects</h3>
 
-                  <div className="similarity-match-info">
-                    <h3>
-                      {match.projectTitle ||
-                        match.title ||
-                        "Untitled Project"}
-                    </h3>
+                    {similarityReport.matchingProjects?.length >
+                    0 ? (
+                      similarityReport.matchingProjects
+                        .slice(0, 5)
+                        .map((match, index) => (
+                          <article
+                            className="similarity-match-row"
+                            key={
+                              match.projectId ||
+                              match.projectTitle ||
+                              index
+                            }
+                          >
+                            <div className="similarity-match-main">
+                              <span className="similarity-match-number">
+                                {index + 1}
+                              </span>
 
-                    {match.domain && (
-                      <span className="similarity-match-domain">
-                        {match.domain}
-                      </span>
+                              <div className="similarity-match-info">
+                                <h3>
+                                  {match.projectTitle ||
+                                    match.title ||
+                                    "Untitled Project"}
+                                </h3>
+
+                                {match.domain && (
+                                  <span className="similarity-match-domain">
+                                    {match.domain}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="similarity-match-actions">
+                              <strong className="similarity-score">
+                                {match.overallSimilarity ?? 0}%
+                              </strong>
+
+                              <button
+                                type="button"
+                                className="similarity-view-button"
+                                onClick={() =>
+                                  setSelectedMatch(match)
+                                }
+                              >
+                                View Details
+                              </button>
+                            </div>
+                          </article>
+                        ))
+                    ) : (
+                      <p>No matching projects found.</p>
                     )}
+                  </section>
+                </div>
+
+                {/* APPROVE / REJECT */}
+
+                <div
+                  className="similarity-faculty-decision-area"
+                  style={{
+                    padding: "16px 24px 24px",
+                    borderTop: "1px solid #e1e7f5",
+                  }}
+                >
+                  <div className="similarity-decision-buttons">
+                    <button
+                      type="button"
+                      className="similarity-approve-btn"
+                      disabled={
+                        statusUpdating ||
+                        statusOf(selectedProject) !== "Pending"
+                      }
+                      onClick={() =>
+                        updateProjectStatus("Approved")
+                      }
+                    >
+                      {statusUpdating
+                        ? "Updating..."
+                        : "✓ Approve"}
+                    </button>
+
+                    <button
+                      type="button"
+                      className="similarity-reject-btn"
+                      disabled={
+                        statusUpdating ||
+                        statusOf(selectedProject) !== "Pending"
+                      }
+                      onClick={() =>
+                        updateProjectStatus("Rejected")
+                      }
+                    >
+                      {statusUpdating
+                        ? "Updating..."
+                        : "✕ Reject"}
+                    </button>
                   </div>
+
+                  {statusOf(selectedProject) !== "Pending" && (
+                    <p className="similarity-reviewed-status">
+                      This project has already been{" "}
+                      {statusOf(selectedProject).toLowerCase()}.
+                    </p>
+                  )}
                 </div>
+              </div>
+            )}
 
-                <div className="similarity-match-actions">
-                  <strong className="similarity-score">
-                    {match.overallSimilarity ?? 0}%
-                  </strong>
-
-                  <button
-                    type="button"
-                    className="similarity-view-button"
-                    onClick={() => setSelectedMatch(match)}
-                  >
-                    View Details
-                  </button>
-                </div>
-              </article>
-            ))
-        ) : (
-          <p>No matching projects found.</p>
-        )}
-      </section>
-    </div>
-
-    {/* FACULTY APPROVE / REJECT BUTTONS */}
-    <div
-      className="similarity-faculty-decision-area"
-      style={{
-        padding: "16px 24px 24px",
-        borderTop: "1px solid #e1e7f5",
-      }}
-    >
-      <div className="similarity-decision-buttons">
-        <button
-          type="button"
-          className="similarity-approve-btn"
-          disabled={
-            statusUpdating ||
-            statusOf(selectedProject) !== "Pending"
-          }
-          onClick={() => updateProjectStatus("Approved")}
-        >
-          {statusUpdating ? "Updating..." : "✓ Approve"}
-        </button>
-
-        <button
-          type="button"
-          className="similarity-reject-btn"
-          disabled={
-            statusUpdating ||
-            statusOf(selectedProject) !== "Pending"
-          }
-          onClick={() => updateProjectStatus("Rejected")}
-        >
-          {statusUpdating ? "Updating..." : "✕ Reject"}
-        </button>
-      </div>
-
-      {statusOf(selectedProject) !== "Pending" && (
-        <p className="similarity-reviewed-status">
-          This project has already been{" "}
-          {statusOf(selectedProject).toLowerCase()}.
-        </p>
-      )}
-    </div>
-  </div>
-)}
-
-
-            {/* ======================================
-                NOVELTY + DIFFERENTIATION
-                BOTH INSIDE SAME GRID
-            ====================================== */}
+            {/* NOVELTY + DIFFERENTIATION */}
 
             {similarityReport && (
               <div className="analysis-bottom-grid">
-
-                {/* ==================================
-                    NOVELTY ANALYSIS - LEFT
-                ================================== */}
+                {/* NOVELTY ANALYSIS */}
 
                 <section className="novelty-analysis-card">
                   <h2>💡 Novelty Analysis</h2>
 
                   {novelty ? (
                     <div className="novelty-content">
-
-                      {/* NOVELTY CIRCLE */}
-
                       <div className="novelty-score-section">
                         <h3>Novelty Score</h3>
 
@@ -627,8 +712,6 @@ const statusOf = (project) =>
                           </div>
                         </div>
                       </div>
-
-                      {/* UNIQUE FEATURES */}
 
                       <div className="novelty-features-section">
                         <h3>Newly Identified Features</h3>
@@ -666,29 +749,24 @@ const statusOf = (project) =>
                   )}
                 </section>
 
-                {/* ==================================
-                    DIFFERENTIATION ANALYSIS - RIGHT
-                ================================== */}
+                {/* DIFFERENTIATION ANALYSIS */}
 
                 <section className="differentiation-analysis-card">
                   <h2>🔍 Differentiation Analysis</h2>
 
                   {differentiation?.mostSimilarProject ? (
                     <div className="differentiation-content">
-
                       <h3 className="differentiation-subtitle">
                         Comparison with Highest Matching Project
                       </h3>
 
-                      {/* PROJECT VS PROJECT */}
-
                       <div className="differentiation-projects">
-
                         <div className="differentiation-project-box">
                           <small>Submitted Project</small>
 
                           <strong>
-                            {similarityReport.analyzedProject?.title ||
+                            {similarityReport.analyzedProject
+                              ?.title ||
                               selectedProject?.title ||
                               "Selected Project"}
                           </strong>
@@ -713,30 +791,27 @@ const statusOf = (project) =>
                             {
                               differentiation.mostSimilarProject
                                 .overallSimilarity
-                            }%
+                            }
+                            %
                           </small>
                         </div>
                       </div>
 
-                      {/* FEATURE COMPARISON TABLE */}
-
                       <div className="differentiation-comparison">
-
-                        {/* COMMON FEATURES */}
-
                         <div className="differentiation-row">
                           <div className="differentiation-row-label common">
                             ✓ Common Features
                           </div>
 
                           <div className="differentiation-row-value">
-                            {differentiation.commonFeatures?.length > 0
-                              ? differentiation.commonFeatures.join(", ")
+                            {differentiation.commonFeatures
+                              ?.length > 0
+                              ? differentiation.commonFeatures.join(
+                                  ", "
+                                )
                               : "No common features found."}
                           </div>
                         </div>
-
-                        {/* ADDITIONAL FEATURES */}
 
                         <div className="differentiation-row">
                           <div className="differentiation-row-label additional">
@@ -744,13 +819,14 @@ const statusOf = (project) =>
                           </div>
 
                           <div className="differentiation-row-value">
-                            {differentiation.additionalFeatures?.length > 0
-                              ? differentiation.additionalFeatures.join(", ")
+                            {differentiation.additionalFeatures
+                              ?.length > 0
+                              ? differentiation.additionalFeatures.join(
+                                  ", "
+                                )
                               : "No additional features found."}
                           </div>
                         </div>
-
-                        {/* DIFFERENT FEATURES */}
 
                         <div className="differentiation-row">
                           <div className="differentiation-row-label different">
@@ -758,8 +834,11 @@ const statusOf = (project) =>
                           </div>
 
                           <div className="differentiation-row-value">
-                            {differentiation.differentFeatures?.length > 0
-                              ? differentiation.differentFeatures.join(", ")
+                            {differentiation.differentFeatures
+                              ?.length > 0
+                              ? differentiation.differentFeatures.join(
+                                  ", "
+                                )
                               : "No different features found."}
                           </div>
                         </div>
@@ -773,7 +852,6 @@ const statusOf = (project) =>
                     </div>
                   )}
                 </section>
-
               </div>
             )}
           </>
@@ -782,9 +860,7 @@ const statusOf = (project) =>
     );
   }
 
-  // ==========================================
   // MAIN FACULTY DASHBOARD
-  // ==========================================
 
   return (
     <div className="faculty-layout">
@@ -798,7 +874,9 @@ const statusOf = (project) =>
 
           <div>
             <strong>{facultyName}</strong>
-            <small>Faculty</small>
+            <small>
+              {facultyDepartment || "Faculty"} Faculty
+            </small>
           </div>
         </div>
       </header>
@@ -813,13 +891,16 @@ const statusOf = (project) =>
           ].map((item) => (
             <button
               key={item}
-              className={activePage === item ? "active" : ""}
+              className={
+                activePage === item ? "active" : ""
+              }
               onClick={() => setActivePage(item)}
             >
               {item === "Dashboard" && "⌂"}
               {item === "View Projects" && "▤"}
               {item === "My Reviews" && "☑"}
               {item === "Profile" && "♙"}
+
               <span>{item}</span>
             </button>
           ))}
@@ -838,7 +919,8 @@ const statusOf = (project) =>
           <h2>Welcome, {facultyName}!</h2>
 
           <p>
-            Review and manage student-submitted projects.
+            Review and manage{" "}
+            {facultyDepartment || "department"} student projects.
           </p>
         </section>
 
@@ -847,13 +929,12 @@ const statusOf = (project) =>
         {(activePage === "Dashboard" ||
           activePage === "My Reviews") && (
           <section className="faculty-stats">
-
             <div className="faculty-stat total">
               <span>▤</span>
               <div>
                 <p>Total Projects</p>
                 <h2>{projects.length}</h2>
-                <small>All student submissions</small>
+                <small>Department submissions</small>
               </div>
             </div>
 
@@ -883,7 +964,6 @@ const statusOf = (project) =>
                 <small>Not approved</small>
               </div>
             </div>
-
           </section>
         )}
 
@@ -904,7 +984,9 @@ const statusOf = (project) =>
                   type="text"
                   placeholder="Search project or register number..."
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
+                  onChange={(event) =>
+                    setSearch(event.target.value)
+                  }
                 />
 
                 <select
@@ -945,64 +1027,77 @@ const statusOf = (project) =>
                   </thead>
 
                   <tbody>
-                    {filteredProjects.map((project, index) => (
-                      <tr key={project._id || index}>
-                        <td>{index + 1}</td>
-                        <td>{project.title}</td>
-                        <td>{project.studentName || "—"}</td>
-                        <td>
-                          {project.studentRegisterNumber || "—"}
-                        </td>
-                        <td>{project.domain || "—"}</td>
+                    {filteredProjects.map(
+                      (project, index) => (
+                        <tr key={project._id || index}>
+                          <td>{index + 1}</td>
+                          <td>{project.title}</td>
+                          <td>
+                            {project.studentName || "—"}
+                          </td>
+                          <td>
+                            {project.studentRegisterNumber ||
+                              "—"}
+                          </td>
+                          <td>{project.domain || "—"}</td>
 
-                        <td>
-                          <span
-                            className={
-                              "faculty-status " +
-                              statusOf(project).toLowerCase()
-                            }
-                          >
-                            {statusOf(project)}
-                          </span>
-                        </td>
+                          <td>
+                            <span
+                              className={
+                                "faculty-status " +
+                                statusOf(
+                                  project
+                                ).toLowerCase()
+                              }
+                            >
+                              {statusOf(project)}
+                            </span>
+                          </td>
 
-                        <td>
-                          <button
-                            className="faculty-view-btn"
-                            onClick={() => {
-                              const features = Array.isArray(
-                                project.mainFeatures
-                              )
-                                ? project.mainFeatures.join(", ")
-                                : project.mainFeatures || "—";
+                          <td>
+                            <button
+                              className="faculty-view-btn"
+                              onClick={() => {
+                                const features =
+                                  Array.isArray(
+                                    project.mainFeatures
+                                  )
+                                    ? project.mainFeatures.join(
+                                        ", "
+                                      )
+                                    : project.mainFeatures ||
+                                      "—";
 
-                              window.alert(
-                                "Project: " +
-                                  project.title +
-                                  "\n\nAbstract: " +
-                                  (project.abstract || "—") +
-                                  "\n\nProblem: " +
-                                  (project.problemStatement || "—") +
-                                  "\n\nFeatures: " +
-                                  features
-                              );
-                            }}
-                          >
-                            View Details
-                          </button>
+                                window.alert(
+                                  "Project: " +
+                                    project.title +
+                                    "\n\nAbstract: " +
+                                    (project.abstract ||
+                                      "—") +
+                                    "\n\nProblem: " +
+                                    (project.problemStatement ||
+                                      "—") +
+                                    "\n\nFeatures: " +
+                                    features
+                                );
+                              }}
+                            >
+                              View Details
+                            </button>
 
-                          <button
-                            className="faculty-view-btn"
-                            onClick={() =>
-                              runSimilarityAnalysis(project)
-                            }
-                            disabled={similarityLoading}
-                          >
-                            Project Analysis
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                            <button
+                              className="faculty-view-btn"
+                              onClick={() =>
+                                runSimilarityAnalysis(project)
+                              }
+                              disabled={similarityLoading}
+                            >
+                              Project Analysis
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    )}
 
                     {filteredProjects.length === 0 && (
                       <tr>

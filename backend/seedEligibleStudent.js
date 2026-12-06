@@ -1,3 +1,5 @@
+require("dotenv").config();
+
 const mongoose = require("mongoose");
 const EligibleStudent = require("./eligibleStudent");
 
@@ -14,12 +16,7 @@ const students = [
     email: "srijapatel2306@gmail.com",
     department: "CSE",
   },
-   {
-    studentName: "Sanjana",
-    registerNumber: "U23AI0016",
-    email: "sanjanagayatri2740@gmail.com",
-    department: "CSE",
-  },
+  
     {
     studentName: "Tharun",
     registerNumber: "U23CS0121",
@@ -50,5 +47,4 @@ const seedStudents = async () => {
   }
 };
 
-require("dotenv").config();
 seedStudents();
